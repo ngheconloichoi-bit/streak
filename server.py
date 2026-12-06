@@ -59,7 +59,20 @@ def tg(method, **kw):
     return requests.post(f"https://api.telegram.org/bot{TOKEN}/{method}", timeout=90, **kw)
 
 
-def run_job(name, days, raw, chat_id, reply_to, caption):
+def report_file_id(callback_url, chat_id, user_id, day, file_id):
+    """Bao file_id ve worker de lan diem danh sau gui lai video cu, khong render lai."""
+    for _ in range(2):
+        try:
+            r = requests.post(callback_url, headers={"x-key": KEY}, timeout=15,
+                              json={"chat_id": chat_id, "user_id": user_id, "day": day, "file_id": file_id})
+            if r.ok:
+                return
+            print("callback HTTP", r.status_code, flush=True)
+        except Exception as e:  # noqa: BLE001
+            print("callback failed:", repr(e), flush=True)
+
+
+def run_job(name, days, raw, chat_id, reply_to, caption, user_id=0, day="", callback_url=""):
     common = {"chat_id": chat_id, "parse_mode": "HTML", "allow_sending_without_reply": "true"}
     if reply_to:
         common["reply_to_message_id"] = reply_to
@@ -68,7 +81,11 @@ def run_job(name, days, raw, chat_id, reply_to, caption):
         r = tg("sendVideo", data={**common, "caption": caption, "supports_streaming": "true",
                                   "width": "576", "height": "1024", "duration": "10"},
                files={"video": ("streak.mp4", data, "video/mp4")})
-        if r.json().get("ok"):
+        j = r.json()
+        if j.get("ok"):
+            fid = (j.get("result") or {}).get("video", {}).get("file_id")
+            if fid and callback_url and user_id and day:
+                report_file_id(callback_url, chat_id, user_id, day, fid)
             return
         print("sendVideo failed:", r.text[:300], flush=True)
     except Exception as e:  # noqa: BLE001
@@ -93,9 +110,15 @@ def job():
     except (ValueError, KeyError):
         abort(400)
     caption = (request.form.get("caption") or "")[:1000]
+    user_id = int(request.form.get("user_id") or 0)
+    day = (request.form.get("day") or "")[:20]
+    callback_url = (request.form.get("callback_url") or "")[:300]
+    if not callback_url.startswith("https://"):
+        callback_url = ""
     f = request.files.get("avatar")
     raw = f.read()[:5_000_000] if f else b""
-    threading.Thread(target=run_job, args=(name, days, raw, chat_id, reply_to, caption), daemon=True).start()
+    threading.Thread(target=run_job, args=(name, days, raw, chat_id, reply_to, caption, user_id, day, callback_url),
+                     daemon=True).start()
     return jsonify(ok=True), 202
 
 

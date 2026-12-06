@@ -120,81 +120,114 @@ def build_static_layers(username, days):
     return layer[..., :3], layer[..., 3:4].astype(np.float32) / 255.0
 
 
+def _bbox(mask2d):
+    ys, xs = np.where(mask2d)
+    if not len(ys):
+        return None
+    return int(ys.min()), int(ys.max()) + 1, int(xs.min()), int(xs.max()) + 1
+
+
+def _make_blender(txt_rgb, txt_a, region):
+    """Chi tron chu trong vung nho (bbox cua chu), dung so nguyen cho nhanh."""
+    x0, y0, x1, y1 = region
+    a = txt_a[y0:y1, x0:x1, 0]
+    bb = _bbox(a > 0)
+    if bb is None:
+        return None
+    ya, yb, xa, xb = bb
+    ys, ye, xs, xe = y0 + ya, y0 + yb, x0 + xa, x0 + xb
+    a8 = (txt_a[ys:ye, xs:xe] * 255 + 0.5).astype(np.uint16)
+    pre = txt_rgb[ys:ye, xs:xe].astype(np.uint16) * a8
+    inv = 255 - a8
+
+    def blend(fr):
+        roi = fr[ys:ye, xs:xe]
+        roi[:] = ((pre + roi.astype(np.uint16) * inv + 127) // 255).astype(np.uint8)
+
+    return blend
+
+
 def render(username, days, avatar_rgb=None, out_path=None):
     """Tra ve duong dan file mp4 da render."""
-    # trai = anh co dinh (assets/right.png), phai = avatar nguoi go /diemdanh
     left = prep_avatar(RIGHT_IMG)
     right = prep_avatar(avatar_rgb if avatar_rgb is not None else letter_avatar(username))
     txt_rgb, txt_a = build_static_layers(username, days)
-    ys, xs = np.where(txt_a[..., 0] > 0)
-    ty0, ty1, tx0, tx1 = ys.min(), ys.max() + 1, xs.min(), xs.max() + 1
-    t_a = txt_a[ty0:ty1, tx0:tx1]
-    t_pre = txt_rgb[ty0:ty1, tx0:tx1].astype(np.float32) * t_a
-    t_inv = 1.0 - t_a
 
     out_path = out_path or tempfile.mktemp(suffix=".mp4")
     tpl = os.path.join(A, "template.mp4")
 
     dec = subprocess.Popen(
         ["ffmpeg", "-v", "error", "-i", tpl, "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
-        stdout=subprocess.PIPE)
-    tmp_video = out_path + ".v.mp4"
+        stdout=subprocess.PIPE, bufsize=0)
+    # 1 lan chay duy nhat: video moi tu pipe + am thanh goc tu template
     enc = subprocess.Popen(
-        ["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{W}x{H}",
-         "-r", "30", "-i", "-", "-c:v", "libx264", "-preset", "superfast", "-crf", "26", "-threads", "0",
-         "-pix_fmt", "yuv420p", "-movflags", "+faststart", tmp_video],
+        ["ffmpeg", "-v", "error", "-y",
+         "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{W}x{H}", "-r", "30", "-i", "-",
+         "-i", tpl, "-map", "0:v", "-map", "1:a?",
+         "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p",
+         "-c:a", "copy", "-shortest", "-movflags", "+faststart", out_path],
         stdin=subprocess.PIPE)
 
-    n = 0
     fsz = W * H * 3
-    # che vung ten + vung so (tru tam nhan "tuc") bang mau nen
-    cover = np.zeros((H, W), np.uint8)
-    x0, y0, x1, y1 = NAME_BOX
-    cover[y0:y1, x0:x1] = 1
-    base_mask_num = None
-    while True:
-        buf = dec.stdout.read(fsz)
-        if len(buf) < fsz:
-            break
-        fr = np.frombuffer(buf, np.uint8).reshape(H, W, 3).copy()
-        if n == 0:
-            # tao mask so tu frame dau: pixel vang + vien den xung quanh, bo phan tam nhan
-            hsv = cv2.cvtColor(fr, cv2.COLOR_RGB2HSV)
-            yel = ((hsv[..., 0] > 15) & (hsv[..., 0] < 32) & (hsv[..., 1] > 130) & (hsv[..., 2] > 190)).astype(np.uint8)
-            yel[:NUM_BOX[1], :] = 0
-            yel[NUM_BOX[3]:, :] = 0
-            k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (19, 19))
-            k2 = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
-            m = cv2.dilate(yel, k)
-            # trong khung nhan "tuc": chi xoa phan vang, giu nguyen chu trang tren nen den
-            lx0, ly0, lx1, ly1 = LABEL_KEEP
-            m[ly0:ly1, lx0:lx1] = cv2.dilate(yel, k2)[ly0:ly1, lx0:lx1]
-            base_mask_num = m.astype(bool)
-            name_bg = tuple(int(v) for v in np.median(fr[190:250, 560:572].reshape(-1, 3), axis=0))
-            cloud_bg = tuple(int(v) for v in np.median(fr[760:780, 130:150].reshape(-1, 3), axis=0))
-            nbx0, nby0, nbx1, nby1 = NUM_BOX
-            nbx0 -= 30; nby0 -= 30; nbx1 += 30; nby1 += 30
-            nby1 = min(nby1, H)
-            num_sub = base_mask_num[nby0:nby1, nbx0:nbx1]
-        fr[y0:y1, x0:x1] = name_bg
-        fr[nby0:nby1, nbx0:nbx1][num_sub] = cloud_bg
-        reg = fr[ty0:ty1, tx0:tx1]
-        reg[:] = (t_pre + reg * t_inv).astype(np.uint8)
-        # avatar
-        tr = TRACK[min(n, len(TRACK) - 1)]
-        paste_disk(fr, left, tr["L"][0], tr["L"][1])
-        paste_disk(fr, right, tr["R"][0], tr["R"][1])
-        enc.stdin.write(fr.tobytes())
-        n += 1
-    enc.stdin.close()
-    enc.wait()
-    dec.wait()
-
-    # ghep am thanh goc
-    subprocess.run(
-        ["ffmpeg", "-v", "error", "-y", "-i", tmp_video, "-i", tpl, "-map", "0:v", "-map", "1:a?",
-         "-c:v", "copy", "-c:a", "copy", "-shortest", out_path], check=True)
-    os.remove(tmp_video)
+    nx0, ny0, nx1, ny1 = NAME_BOX
+    ux0, uy0, ux1, uy1 = NUM_BOX
+    n = 0
+    buf = bytearray(fsz)
+    view = memoryview(buf)
+    try:
+        while True:
+            got = 0
+            while got < fsz:  # doc du 1 frame (pipe co the tra thieu)
+                k = dec.stdout.readinto(view[got:])
+                if not k:
+                    break
+                got += k
+            if got < fsz:
+                break
+            fr = np.frombuffer(buf, np.uint8).reshape(H, W, 3).copy()
+            if n == 0:
+                hsv = cv2.cvtColor(fr, cv2.COLOR_RGB2HSV)
+                yel = ((hsv[..., 0] > 15) & (hsv[..., 0] < 32) & (hsv[..., 1] > 130) & (hsv[..., 2] > 190)).astype(np.uint8)
+                yel[:uy0, :] = 0
+                yel[uy1:, :] = 0
+                kk = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (19, 19))
+                k2 = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
+                m = cv2.dilate(yel, kk)
+                lx0, ly0, lx1, ly1 = LABEL_KEEP
+                m[ly0:ly1, lx0:lx1] = cv2.dilate(yel, k2)[ly0:ly1, lx0:lx1]
+                mb = _bbox(m > 0)
+                num_mask = None
+                if mb:
+                    my0, my1, mx0, mx1 = mb
+                    num_mask = (my0, my1, mx0, mx1, m[my0:my1, mx0:mx1].astype(bool))
+                name_bg = np.array(np.median(fr[190:250, 560:572].reshape(-1, 3), axis=0), np.uint8)
+                cloud_bg = np.array(np.median(fr[760:780, 130:150].reshape(-1, 3), axis=0), np.uint8)
+                blend_name = _make_blender(txt_rgb, txt_a, NAME_BOX)
+                blend_num = _make_blender(txt_rgb, txt_a, (0, uy0, W, uy1))
+            # vung ten la hinh chu nhat -> tô phang
+            fr[ny0:ny1, nx0:nx1] = name_bg
+            if num_mask:
+                my0, my1, mx0, mx1, mm = num_mask
+                fr[my0:my1, mx0:mx1][mm] = cloud_bg
+            if blend_name:
+                blend_name(fr)
+            if blend_num:
+                blend_num(fr)
+            tr = TRACK[min(n, len(TRACK) - 1)]
+            paste_disk(fr, left, tr["L"][0], tr["L"][1])
+            paste_disk(fr, right, tr["R"][0], tr["R"][1])
+            enc.stdin.write(fr.data)
+            n += 1
+    finally:
+        try:
+            enc.stdin.close()
+        except Exception:  # noqa: BLE001
+            pass
+        enc.wait()
+        dec.stdout.close()
+        dec.wait()
+    if enc.returncode != 0:
+        raise RuntimeError(f"ffmpeg encode failed ({enc.returncode})")
     return out_path
 
 
