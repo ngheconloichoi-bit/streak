@@ -142,5 +142,29 @@ def render_video():
     return Response(get_video(name, days, raw, (request.form.get("bot") or "main").strip().lower()), mimetype="video/mp4")
 
 
+@app.post("/fetch")
+def fetch_media():
+    """Worker nho tai ho file media (IP Render) khi CDN chan IP Cloudflare."""
+    if not KEY or request.headers.get("x-key") != KEY:
+        abort(403)
+    url = (request.form.get("url") or "").strip()
+    from urllib.parse import urlparse
+    host = (urlparse(url).hostname or "").lower()
+    if not url.startswith("https://") or not any(h in host for h in ("tikwm.com", "tiktokcdn", "tiktokv", "tiktok.com")):
+        abort(400)
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131 Safari/537.36",
+        "Referer": "https://www.tikwm.com/" if "tikwm" in host else "https://www.tiktok.com/",
+    }
+    try:
+        r = requests.get(url, headers=headers, timeout=60, stream=True)
+    except Exception as e:  # noqa: BLE001
+        return jsonify(ok=False, error=repr(e)[:200]), 502
+    if not r.ok:
+        return jsonify(ok=False, error=f"upstream HTTP {r.status_code}"), 502
+    data = r.content[:60_000_000]
+    return Response(data, mimetype=r.headers.get("Content-Type") or "video/mp4")
+
+
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 8080)))
