@@ -28,6 +28,14 @@ try:
     RAVI_IMG = cv2.cvtColor(cv2.imdecode(np.frombuffer(_ravi_raw, np.uint8), cv2.IMREAD_COLOR), cv2.COLOR_BGR2RGB)
 except Exception:
     RAVI_IMG = RIGHT_IMG
+RAVI_AUDIO = None
+try:
+    _ravi_audio_raw = base64.b64decode(open(os.path.join(A, "ravi-audio.b64")).read())
+    RAVI_AUDIO = os.path.join(tempfile.gettempdir(), "ravi-audio.mp3")
+    with open(RAVI_AUDIO, "wb") as _f:
+        _f.write(_ravi_audio_raw)
+except Exception:
+    RAVI_AUDIO = None
 
 BG_NAME = (246, 238, 211)      # nen be (RGB) o vung ten
 CLOUD = (239, 235, 221)        # mau may (RGB) o vung so
@@ -166,12 +174,13 @@ def render(username, days, avatar_rgb=None, out_path=None, bot="main"):
         ["ffmpeg", "-v", "error", "-i", tpl, "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
         stdout=subprocess.PIPE, bufsize=0)
     # 1 lan chay duy nhat: video moi tu pipe + am thanh goc tu template
+    audio_src = RAVI_AUDIO if (bot == "ravi" and RAVI_AUDIO) else tpl
     enc = subprocess.Popen(
         ["ffmpeg", "-v", "error", "-y",
          "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{W}x{H}", "-r", "30", "-i", "-",
-         "-i", tpl, "-map", "0:v", "-map", "1:a?",
+         "-i", audio_src, "-map", "0:v", "-map", "1:a?",
          "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p",
-         "-c:a", "copy", "-shortest", "-movflags", "+faststart", out_path],
+         "-c:a", "aac", "-b:a", "128k", "-shortest", "-movflags", "+faststart", out_path],
         stdin=subprocess.PIPE)
 
     fsz = W * H * 3
