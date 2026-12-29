@@ -7,6 +7,7 @@ Lay video mau (template.mp4), thay:
   - so ngay      = so ngay diem danh lien tuc
 Am thanh giu nguyen tu video mau.
 """
+import base64
 import json
 import os
 import subprocess
@@ -22,6 +23,11 @@ W, H = 576, 1024
 
 TRACK = json.load(open(os.path.join(A, "track.json")))
 RIGHT_IMG = cv2.cvtColor(cv2.imread(os.path.join(A, "right.png")), cv2.COLOR_BGR2RGB)
+try:
+    _ravi_raw = base64.b64decode(open(os.path.join(A, "ravi.b64")).read())
+    RAVI_IMG = cv2.cvtColor(cv2.imdecode(np.frombuffer(_ravi_raw, np.uint8), cv2.IMREAD_COLOR), cv2.COLOR_BGR2RGB)
+except Exception:
+    RAVI_IMG = RIGHT_IMG
 
 BG_NAME = (246, 238, 211)      # nen be (RGB) o vung ten
 CLOUD = (239, 235, 221)        # mau may (RGB) o vung so
@@ -147,9 +153,9 @@ def _make_blender(txt_rgb, txt_a, region):
     return blend
 
 
-def render(username, days, avatar_rgb=None, out_path=None):
+def render(username, days, avatar_rgb=None, out_path=None, bot="main"):
     """Tra ve duong dan file mp4 da render."""
-    left = prep_avatar(RIGHT_IMG)
+    left = prep_avatar(RAVI_IMG if bot == "ravi" else RIGHT_IMG)
     right = prep_avatar(avatar_rgb if avatar_rgb is not None else letter_avatar(username))
     txt_rgb, txt_a = build_static_layers(username, days)
 

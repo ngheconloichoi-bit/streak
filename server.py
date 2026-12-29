@@ -39,13 +39,13 @@ def decode_avatar(raw):
     return cv2.cvtColor(arr, cv2.COLOR_BGR2RGB) if arr is not None else None
 
 
-def get_video(name, days, raw):
-    ck = hashlib.sha1(name.encode() + b"|" + str(days).encode() + b"|" + raw).hexdigest()
+def get_video(name, days, raw, bot="main"):
+    ck = hashlib.sha1(bot.encode() + b"|" + name.encode() + b"|" + str(days).encode() + b"|" + raw).hexdigest()
     if ck in CACHE:
         CACHE.move_to_end(ck)
         return CACHE[ck]
     with SEM:
-        path = R.render(name, days, decode_avatar(raw))
+        path = R.render(name, days, decode_avatar(raw), bot=bot)
     try:
         data = open(path, "rb").read()
     finally:
@@ -82,7 +82,7 @@ def run_job(name, days, raw, chat_id, reply_to, caption, user_id=0, day="", call
     if reply_to:
         common["reply_to_message_id"] = reply_to
     try:
-        data = get_video(name, days, raw)
+        data = get_video(name, days, raw, bot)
         r = tg("sendVideo", token, data={**common, "caption": caption, "supports_streaming": "true",
                                   "width": "576", "height": "1024", "duration": "10"},
                files={"video": ("streak.mp4", data, "video/mp4")})
@@ -139,7 +139,7 @@ def render_video():
         abort(400)
     f = request.files.get("avatar")
     raw = f.read()[:5_000_000] if f else b""
-    return Response(get_video(name, days, raw), mimetype="video/mp4")
+    return Response(get_video(name, days, raw, (request.form.get("bot") or "main").strip().lower()), mimetype="video/mp4")
 
 
 if __name__ == "__main__":
