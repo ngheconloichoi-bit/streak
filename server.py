@@ -17,7 +17,11 @@ import render as R
 
 app = Flask(__name__)
 KEY = os.environ.get("STREAK_KEY", "")
-TOKEN = os.environ.get("BOT_TOKEN", "")
+_raw_tokens = [t.strip() for t in os.environ.get("BOT_TOKEN", "").split(",") if t.strip()]
+TOKENS = {
+    "main": os.environ.get("BOT_TOKEN_MAIN", "") or (_raw_tokens[0] if _raw_tokens else ""),
+    "ravi": os.environ.get("BOT_TOKEN_RAVI", "") or (_raw_tokens[1] if len(_raw_tokens) > 1 else ""),
+}
 SEM = threading.Semaphore(1)          # may yeu nen render lan luot tung video
 CACHE = OrderedDict()
 CACHE_MAX = 40
@@ -55,8 +59,8 @@ def get_video(name, days, raw):
     return data
 
 
-def tg(method, **kw):
-    return requests.post(f"https://api.telegram.org/bot{TOKEN}/{method}", timeout=90, **kw)
+def tg(method, token, **kw):
+    return requests.post(f"https://api.telegram.org/bot{token}/{method}", timeout=90, **kw)
 
 
 def report_file_id(callback_url, chat_id, user_id, day, file_id):
@@ -72,13 +76,14 @@ def report_file_id(callback_url, chat_id, user_id, day, file_id):
             print("callback failed:", repr(e), flush=True)
 
 
-def run_job(name, days, raw, chat_id, reply_to, caption, user_id=0, day="", callback_url=""):
+def run_job(name, days, raw, chat_id, reply_to, caption, user_id=0, day="", callback_url="", bot="main"):
+    token = TOKENS.get(bot) or TOKENS.get("main", "")
     common = {"chat_id": chat_id, "parse_mode": "HTML", "allow_sending_without_reply": "true"}
     if reply_to:
         common["reply_to_message_id"] = reply_to
     try:
         data = get_video(name, days, raw)
-        r = tg("sendVideo", data={**common, "caption": caption, "supports_streaming": "true",
+        r = tg("sendVideo", token, data={**common, "caption": caption, "supports_streaming": "true",
                                   "width": "576", "height": "1024", "duration": "10"},
                files={"video": ("streak.mp4", data, "video/mp4")})
         j = r.json()
@@ -91,7 +96,7 @@ def run_job(name, days, raw, chat_id, reply_to, caption, user_id=0, day="", call
     except Exception as e:  # noqa: BLE001
         print("job failed:", repr(e), flush=True)
     try:  # render/gui video loi -> van gui tin chu
-        tg("sendMessage", data={**common, "text": caption})
+        tg("sendMessage", token, data={**common, "text": caption})
     except Exception as e:  # noqa: BLE001
         print("fallback text failed:", repr(e), flush=True)
 
@@ -100,8 +105,9 @@ def run_job(name, days, raw, chat_id, reply_to, caption, user_id=0, day="", call
 def job():
     if not KEY or request.headers.get("x-key") != KEY:
         abort(403)
-    if not TOKEN:
-        return jsonify(ok=False, error="BOT_TOKEN chua duoc cai tren server"), 500
+    bot = (request.form.get("bot") or "main").strip().lower()
+    if bot not in TOKENS or not TOKENS[bot]:
+        return jsonify(ok=False, error=f"chua cai token cho bot {bot}"), 500
     name = (request.form.get("name") or "user").strip()[:60] or "user"
     try:
         days = max(0, min(int(request.form.get("days", "1")), 99999))
@@ -117,7 +123,7 @@ def job():
         callback_url = ""
     f = request.files.get("avatar")
     raw = f.read()[:5_000_000] if f else b""
-    threading.Thread(target=run_job, args=(name, days, raw, chat_id, reply_to, caption, user_id, day, callback_url),
+    threading.Thread(target=run_job, args=(name, days, raw, chat_id, reply_to, caption, user_id, day, callback_url, bot),
                      daemon=True).start()
     return jsonify(ok=True), 202
 
