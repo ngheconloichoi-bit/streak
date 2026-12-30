@@ -4,3 +4,4 @@ numpy
 pillow
 opencv-python-headless
 requests
+yt-dlp[default,curl-cffi]

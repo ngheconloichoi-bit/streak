@@ -144,56 +144,41 @@ def render_video():
 
 @app.post("/fetch")
 def fetch_media():
-    """Worker nho tai ho file media (IP Render) khi CDN chan IP Cloudflare."""
+    """Worker nho tai ho: uu tien link CDN TikWM Worker da lay duoc, yt-dlp cuoi cung."""
     if not KEY or request.headers.get("x-key") != KEY:
         abort(403)
-    url = (request.form.get("url") or "").strip()
+    import json, re, subprocess, sys, tempfile
     from urllib.parse import urlparse
-    host = (urlparse(url).hostname or "").lower()
-    if not url.startswith("https://") or not any(h in host for h in ("tikwm.com", "tiktokcdn", "tiktokv", "tiktok.com")):
-        abort(400)
-    # TikWM media proxy 400s from some IPs: resolve real CDN urls via TikWM API first.
+    urls = []
+    raw_urls = (request.form.get("urls") or "").strip()
+    if raw_urls:
+        try:
+            urls = [u for u in json.loads(raw_urls) if isinstance(u, str)]
+        except Exception:
+            urls = []
+    url = (request.form.get("url") or "").strip()
+    if url:
+        urls.append(url)
+    # hdplay<->play proxy chi la du phong cuoi trong danh sach CDN
+    extra = []
+    for u in urls:
+        if "/video/media/hdplay/" in u:
+            extra.append(u.replace("/video/media/hdplay/", "/video/media/play/"))
+        elif "/video/media/play/" in u:
+            extra.append(u.replace("/video/media/play/", "/video/media/hdplay/"))
     candidates = []
-    import re
-    m = re.search(r"/video/media/(?:hdplay|play)/(\d+)", url)
-    api_errors = []
-    if m:
-        vid = m.group(1)
-        for api_url in (
-            f"https://www.tikwm.com/api/?url=https://www.tiktok.com/@_/video/{vid}&hd=1",
-            f"https://www.tikwm.com/api/?url={vid}&hd=1",
-        ):
-            try:
-                ar = requests.get(api_url, headers={"User-Agent": "Mozilla/5.0"}, timeout=20)
-                aj = ar.json() if ar.ok else {}
-                data = aj.get("data") or {}
-                for k in ("hdplay", "play", "wmplay"):
-                    u = data.get(k)
-                    if u:
-                        if u.startswith("/"):
-                            u = "https://www.tikwm.com" + u
-                        uh = (urlparse(u).hostname or "").lower()
-                        if u.startswith("https://") and any(h in uh for h in ("tikwm.com", "tiktokcdn", "tiktokv", "tiktok.com")):
-                            candidates.append(u)
-                if candidates:
-                    break
-                api_errors.append(f"tikwm-api code={aj.get('code')} {str(aj.get('msg'))[:60]}")
-            except Exception as e:  # noqa: BLE001
-                api_errors.append(f"tikwm-api {repr(e)[:80]}")
-    # Keep existing media candidates as fallback (hdplay<->play).
-    candidates.append(url)
-    if "/video/media/hdplay/" in url:
-        candidates.append(url.replace("/video/media/hdplay/", "/video/media/play/"))
-    elif "/video/media/play/" in url:
-        candidates.append(url.replace("/video/media/play/", "/video/media/hdplay/"))
-    candidates = list(dict.fromkeys(candidates))
+    for u in urls + extra:
+        host = (urlparse(u).hostname or "").lower()
+        if u.startswith("https://") and any(h in host for h in ("tikwm.com", "tiktokcdn", "tiktokv", "tiktok.com")) and u not in candidates:
+            candidates.append(u)
+    errors = []
     uas = [
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131 Safari/537.36",
         "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1",
     ]
-    errors = list(api_errors)
     for cand in candidates:
         chost = (urlparse(cand).hostname or "").lower()
+        label = "tikwm-proxy" if "/video/media/" in cand else chost.split(".")[0]
         for ua in uas:
             headers = {
                 "User-Agent": ua,
@@ -201,20 +186,42 @@ def fetch_media():
                 "Accept": "video/mp4,video/*;q=0.9,*/*;q=0.8",
             }
             try:
-                r = requests.get(cand, headers=headers, timeout=45, stream=True)
+                r = requests.get(cand, headers=headers, timeout=40, stream=True)
             except Exception as e:  # noqa: BLE001
-                errors.append(repr(e)[:120])
+                errors.append(f"{label} {repr(e)[:80]}")
                 continue
             if not r.ok:
-                errors.append(f"{cand.rsplit('/', 2)[-2]} HTTP {r.status_code}")
+                errors.append(f"{label} HTTP {r.status_code}")
                 r.close()
                 continue
             data = r.content[:60_000_000]
             ctype = r.headers.get("Content-Type") or "video/mp4"
             if len(data) < 1024 or "text/html" in ctype:
-                errors.append(f"{cand.rsplit('/', 2)[-2]} bad body {len(data)} {ctype}")
+                errors.append(f"{label} bad body {len(data)} {ctype}")
                 continue
             return Response(data, mimetype=ctype)
+    # Last fallback: yt-dlp from original TikTok URL / video id.
+    original = (request.form.get("original_url") or "").strip()
+    vid = re.sub(r"\D", "", request.form.get("video_id") or "")
+    if not vid:
+        m = re.search(r"/video/(\d+)", original) or re.search(r"/video/media/(?:hdplay|play)/(\d+)", url)
+        vid = m.group(1) if m else ""
+    target = original if re.match(r"https://([a-z0-9-]+\.)?tiktok\.com/", original) else (f"https://www.tiktok.com/@_/video/{vid}" if vid else "")
+    if target:
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                cmd = [sys.executable, "-m", "yt_dlp", "--no-playlist", "--max-filesize", "60M",
+                       "-f", "best[ext=mp4]/best", "--impersonate", "chrome",
+                       "-o", td + "/v.%(ext)s", target]
+                pr = subprocess.run(cmd, capture_output=True, text=True, timeout=150)
+                files = [os.path.join(td, f) for f in os.listdir(td) if os.path.getsize(os.path.join(td, f)) > 1024]
+                if files:
+                    data = open(files[0], "rb").read()[:60_000_000]
+                    return Response(data, mimetype="video/mp4")
+                tail = (pr.stderr or pr.stdout or "").strip().splitlines()
+                errors.append("yt-dlp " + (tail[-1][:120] if tail else f"exit {pr.returncode}"))
+        except Exception as e:  # noqa: BLE001
+            errors.append(f"yt-dlp {repr(e)[:100]}")
     return jsonify(ok=False, error="; ".join(errors)[:300]), 502
 
 
