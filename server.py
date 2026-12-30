@@ -152,17 +152,46 @@ def fetch_media():
     host = (urlparse(url).hostname or "").lower()
     if not url.startswith("https://") or not any(h in host for h in ("tikwm.com", "tiktokcdn", "tiktokv", "tiktok.com")):
         abort(400)
-    # TikWM hdplay sometimes 400s while play works (and vice versa): try both.
-    candidates = [url]
+    # TikWM media proxy 400s from some IPs: resolve real CDN urls via TikWM API first.
+    candidates = []
+    import re
+    m = re.search(r"/video/media/(?:hdplay|play)/(\d+)", url)
+    api_errors = []
+    if m:
+        vid = m.group(1)
+        for api_url in (
+            f"https://www.tikwm.com/api/?url=https://www.tiktok.com/@_/video/{vid}&hd=1",
+            f"https://www.tikwm.com/api/?url={vid}&hd=1",
+        ):
+            try:
+                ar = requests.get(api_url, headers={"User-Agent": "Mozilla/5.0"}, timeout=20)
+                aj = ar.json() if ar.ok else {}
+                data = aj.get("data") or {}
+                for k in ("hdplay", "play", "wmplay"):
+                    u = data.get(k)
+                    if u:
+                        if u.startswith("/"):
+                            u = "https://www.tikwm.com" + u
+                        uh = (urlparse(u).hostname or "").lower()
+                        if u.startswith("https://") and any(h in uh for h in ("tikwm.com", "tiktokcdn", "tiktokv", "tiktok.com")):
+                            candidates.append(u)
+                if candidates:
+                    break
+                api_errors.append(f"tikwm-api code={aj.get('code')} {str(aj.get('msg'))[:60]}")
+            except Exception as e:  # noqa: BLE001
+                api_errors.append(f"tikwm-api {repr(e)[:80]}")
+    # Keep existing media candidates as fallback (hdplay<->play).
+    candidates.append(url)
     if "/video/media/hdplay/" in url:
         candidates.append(url.replace("/video/media/hdplay/", "/video/media/play/"))
     elif "/video/media/play/" in url:
         candidates.append(url.replace("/video/media/play/", "/video/media/hdplay/"))
+    candidates = list(dict.fromkeys(candidates))
     uas = [
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131 Safari/537.36",
         "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1",
     ]
-    errors = []
+    errors = list(api_errors)
     for cand in candidates:
         chost = (urlparse(cand).hostname or "").lower()
         for ua in uas:
