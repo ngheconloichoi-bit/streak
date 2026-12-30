@@ -166,12 +166,29 @@ def fetch_media():
             extra.append(u.replace("/video/media/hdplay/", "/video/media/play/"))
         elif "/video/media/play/" in u:
             extra.append(u.replace("/video/media/play/", "/video/media/hdplay/"))
+    # TikWM API tu Render (Worker IP bi 429): original_url -> CDN play/hdplay/wmplay
+    errors = []
+    original0 = (request.form.get("original_url") or "").strip()
+    if re.match(r"https://([a-z0-9-]+\.)?tiktok\.com/", original0):
+        for hd in ("1", "0"):
+            try:
+                r = requests.post("https://www.tikwm.com/api/", data={"url": original0, "hd": hd},
+                    headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131 Safari/537.36",
+                             "Referer": "https://www.tikwm.com/", "Accept": "application/json"}, timeout=30)
+                j = r.json() if r.ok else {}
+                d = j.get("data") or {}
+                cdn = [d.get(k) for k in ("play", "hdplay", "wmplay") if d.get(k)]
+                if j.get("code") == 0 and cdn:
+                    urls = cdn + urls
+                    break
+                errors.append(f"tikwm-api hd={hd} HTTP {r.status_code} code={j.get('code')}")
+            except Exception as e:  # noqa: BLE001
+                errors.append(f"tikwm-api {repr(e)[:80]}")
     candidates = []
     for u in urls + extra:
         host = (urlparse(u).hostname or "").lower()
         if u.startswith("https://") and any(h in host for h in ("tikwm.com", "tiktokcdn", "tiktokv", "tiktok.com")) and u not in candidates:
             candidates.append(u)
-    errors = []
     uas = [
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131 Safari/537.36",
         "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1",
