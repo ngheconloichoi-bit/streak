@@ -152,18 +152,41 @@ def fetch_media():
     host = (urlparse(url).hostname or "").lower()
     if not url.startswith("https://") or not any(h in host for h in ("tikwm.com", "tiktokcdn", "tiktokv", "tiktok.com")):
         abort(400)
-    headers = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131 Safari/537.36",
-        "Referer": "https://www.tikwm.com/" if "tikwm" in host else "https://www.tiktok.com/",
-    }
-    try:
-        r = requests.get(url, headers=headers, timeout=60, stream=True)
-    except Exception as e:  # noqa: BLE001
-        return jsonify(ok=False, error=repr(e)[:200]), 502
-    if not r.ok:
-        return jsonify(ok=False, error=f"upstream HTTP {r.status_code}"), 502
-    data = r.content[:60_000_000]
-    return Response(data, mimetype=r.headers.get("Content-Type") or "video/mp4")
+    # TikWM hdplay sometimes 400s while play works (and vice versa): try both.
+    candidates = [url]
+    if "/video/media/hdplay/" in url:
+        candidates.append(url.replace("/video/media/hdplay/", "/video/media/play/"))
+    elif "/video/media/play/" in url:
+        candidates.append(url.replace("/video/media/play/", "/video/media/hdplay/"))
+    uas = [
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131 Safari/537.36",
+        "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1",
+    ]
+    errors = []
+    for cand in candidates:
+        chost = (urlparse(cand).hostname or "").lower()
+        for ua in uas:
+            headers = {
+                "User-Agent": ua,
+                "Referer": "https://www.tikwm.com/" if "tikwm" in chost else "https://www.tiktok.com/",
+                "Accept": "video/mp4,video/*;q=0.9,*/*;q=0.8",
+            }
+            try:
+                r = requests.get(cand, headers=headers, timeout=45, stream=True)
+            except Exception as e:  # noqa: BLE001
+                errors.append(repr(e)[:120])
+                continue
+            if not r.ok:
+                errors.append(f"{cand.rsplit('/', 2)[-2]} HTTP {r.status_code}")
+                r.close()
+                continue
+            data = r.content[:60_000_000]
+            ctype = r.headers.get("Content-Type") or "video/mp4"
+            if len(data) < 1024 or "text/html" in ctype:
+                errors.append(f"{cand.rsplit('/', 2)[-2]} bad body {len(data)} {ctype}")
+                continue
+            return Response(data, mimetype=ctype)
+    return jsonify(ok=False, error="; ".join(errors)[:300]), 502
 
 
 if __name__ == "__main__":
